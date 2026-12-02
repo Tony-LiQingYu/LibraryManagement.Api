@@ -1,0 +1,389 @@
+﻿using LibraryManagement.Api.DTOs.Books;
+using LibraryManagement.Api.DTOs.Categories;
+using LibraryManagement.IntegrationTests.Utils;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Net.Http.Json;
+
+namespace LibraryManagement.IntegrationTests;
+
+[TestFixture]
+public class CategoriesTests
+{
+    private WebApplicationFactory<Program> _factory;
+    private HttpClient _client;
+    private TestDataFactory _testDataFactory;
+    private const string BaseUrl = "/api/categories";
+    private const string CategoryNameMath = "Math";
+    private const string CategoryNameBiography = "Biography";
+    [OneTimeSetUp]
+    public void OneTimeSetUp()
+    {
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IDbContextOptionsConfiguration<Api.DataAccess.LibraryDbContext>>();
+                services.RemoveAll<Api.DataAccess.LibraryDbContext>();
+                services.AddDbContext<Api.DataAccess.LibraryDbContext>(options =>
+                {
+                    options.UseInMemoryDatabase("CategoriesTests");
+                });
+            });
+        });
+        _client = _factory.CreateClient();
+        _testDataFactory = new TestDataFactory(_client);
+    }
+
+    [OneTimeTearDown]
+    public void OneTimeTearDown()
+    {
+        _client.Dispose();
+        _factory.Dispose();
+    }
+
+    [SetUp]
+    public async Task SetUp()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<Api.DataAccess.LibraryDbContext>();
+        await dbContext.Database.EnsureDeletedAsync();
+        await dbContext.Database.EnsureCreatedAsync();
+    }
+
+    [Test]
+    public async Task GetById_ShouldReturnCategory()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath});
+
+        var getResponse = await GetByIdAsync(createdCategory!.Id);
+
+        Assert.That(getResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var fetchedCategory = await getResponse.ReadPayloadAsync<ReadCategoryDto>();
+        Assert.That(fetchedCategory!.Name, Is.EqualTo(createdCategory.Name));
+        Assert.That(fetchedCategory!.Id, Is.EqualTo(createdCategory.Id));
+    }
+
+    [Test]
+    public async Task GetById_ShouldReturnNotFound()
+    {
+        var nonExistentCategoryId = 99;
+
+        var getResponse = await GetByIdAsync(nonExistentCategoryId);
+
+        Assert.That(getResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
+        await getResponse.AssertThatProblemDetailsContain(nonExistentCategoryId.ToString());
+    }
+
+    [Test]
+    public async Task Create_ShouldReturnCreated_WithCorrectData()
+    {
+        var createDto = new CreateCategoryDto
+        {
+            Name = CategoryNameMath
+        };
+        var response = await PostAsync(createDto);
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.Created));
+        var createdCategory = await response.ReadPayloadAsync<ReadCategoryDto>();
+
+        Assert.That(createdCategory, Is.Not.Null);
+        Assert.That(createdCategory!.Name, Is.EqualTo(createDto.Name));
+        Assert.That(createdCategory!.Id, Is.GreaterThan(0));
+        Assert.That(response.GetLocation(), Is.EqualTo($"{BaseUrl}/{createdCategory.Id}"));
+
+        var getCategoryResponse = await GetByIdAsync(createdCategory!.Id);
+        Assert.That(getCategoryResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var categoryAfterCreate = await getCategoryResponse.ReadPayloadAsync<ReadCategoryDto>();
+        Assert.That(categoryAfterCreate!.Name, Is.EqualTo(createdCategory.Name));
+    }
+
+    [Test]
+    public async Task Create_ShouldReturnConflict()
+    {
+        await CreateAsync(new CreateCategoryDto
+        {
+            Name = CategoryNameMath
+        });
+        var createDto = new CreateCategoryDto
+        {
+            Name = CategoryNameMath
+        };
+        var response = await PostAsync(createDto);
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.Conflict));
+        await response.AssertThatProblemDetailsContain(CategoryNameMath);
+    }
+
+    [Test]
+    public async Task Create_ShouldReturnBadRequest_WhenNameIsInvalid()
+    {
+        var createDto = new CreateCategoryDto
+        {
+            Name = string.Empty
+        };
+        var response = await PostAsync(createDto);
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.BadRequest));
+        await response.AssertThatValidationErrorsContain("Name");
+    }
+
+    [Test]
+    public async Task Update_ShouldReturnBadRequest_WhenNameIsInvalid()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createDto = new UpdateCategoryDto
+        {
+            Name = string.Empty
+        };
+        var response = await PutAsync(createDto, createdCategory!.Id);
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.BadRequest));
+        await response.AssertThatValidationErrorsContain("Name");
+    }
+
+    [Test]
+    public async Task GetBooksByCategory_ShouldReturnNotFound_WhenCategoryDoesNotExist()
+    {
+        var nonExistentCategoryId = 99;
+        var getResponse = await GetByCategoryAsync(nonExistentCategoryId);
+        Assert.That(getResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
+        await getResponse.AssertThatProblemDetailsContain(nonExistentCategoryId.ToString());
+    }
+
+    [Test]
+    public async Task GetBooksByCategory_ShouldReturnBooks_ForThatCategoryOnly()
+    {
+        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory2 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
+       
+        await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: "Book1");
+        await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: "Book2");
+        await _testDataFactory.CreateBooksAsync(createdCategory2!.Id, title: "Book3");
+        await _testDataFactory.CreateBooksAsync(createdCategory2!.Id, title: "Book4");
+
+        var getBooksByCategory1Response = await GetByCategoryAsync(createdCategory1!.Id);
+
+        Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+
+        var books = await getBooksByCategory1Response.ReadPayloadAsync<List<ReadBookDto>>();
+        Assert.That(books, Is.Not.Null);
+        Assert.That(books!.Select(b => b.Title), Is.EqualTo((IEnumerable<string>)["Book1", "Book2"]));
+    }
+
+    [Test]
+    public async Task GetBooksByCategory_ShouldRespectPagination_AndSetResponseHeaders()
+    {
+        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        
+        for (int i = 0; i <= 4; i++)
+        {
+            await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: $"Book{i + 1}");
+        }
+
+        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
+
+        Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+
+        var books = await getBooksByCategory1Response.ReadPayloadAsync<List<ReadBookDto>>();
+        Assert.That(books, Is.Not.Null);
+        Assert.That(books!.Select(b => b.Title), Is.EqualTo((IEnumerable<string>)["Book4", "Book5"]));
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Count").First(), Is.EqualTo("5"));
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Pages").First(), Is.EqualTo("2"));
+    }
+
+    [Test]
+    public async Task GetBooksByCategory_ShouldReturnEmptyCollection_WhenCategoryHasNoBooks()
+    {
+        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+
+        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
+
+        Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+
+        var books = await getBooksByCategory1Response.ReadPayloadAsync<List<ReadBookDto>>();
+        Assert.That(books, Is.Not.Null);
+        Assert.That(books!.Count, Is.EqualTo(0));
+        
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Count").First(), Is.EqualTo("0"));
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Pages").First(), Is.EqualTo("0"));
+    }
+
+    [Test]
+    public async Task GetBooksByCategory_ShouldReturnEmptyCollection_WhenPageNumberExceeedsTotalPage()
+    {
+        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+
+        for (int i = 0; i <= 4; i++)
+        {
+            await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: $"Book{i + 1}");
+        }
+
+        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=3&pageSize=3");
+
+        Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+
+        var books = await getBooksByCategory1Response.ReadPayloadAsync<List<ReadBookDto>>();
+        Assert.That(books, Is.Not.Null);
+        Assert.That(books!.Count, Is.EqualTo(0));
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Count").First(), Is.EqualTo("5"));
+        Assert.That(getBooksByCategory1Response.Headers.GetValues("X-Total-Pages").First(), Is.EqualTo("2"));
+    }
+
+    [Test]
+    public async Task Update_ShouldReturnUpdatedCategories()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+
+        var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
+        var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
+
+        Assert.That(updatedResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var updatedCategory = await updatedResponse.ReadPayloadAsync<ReadCategoryDto>();
+        Assert.That(updatedCategory!.Name, Is.EqualTo(CategoryNameBiography));
+        Assert.That(updatedCategory!.Id, Is.EqualTo(createdCategory.Id));
+    }
+
+    [Test]
+    public async Task Update_ShouldReturnUpdatedCategories_IfNameRemainsTheSame()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+
+        var updatedDto = new UpdateCategoryDto { Name = CategoryNameMath };
+        var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
+
+        Assert.That(updatedResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var updatedCategory = await updatedResponse.ReadPayloadAsync<UpdateCategoryDto>();
+        Assert.That(updatedCategory!.Name, Is.EqualTo(CategoryNameMath));
+
+    }
+
+    [Test]
+    public async Task Update_ShouldReturnNotFound_WhenNoCategoryWithTheGivenIdExists()
+    {
+        var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
+        var updatedResponse = await PutAsync(updatedDto, 99);
+
+        Assert.That(updatedResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
+        await updatedResponse.AssertThatProblemDetailsContain("99");
+
+    }
+
+    [Test]
+    public async Task Update_ShouldReturnConflict_WhenNewNameIsTaken()
+    {
+        await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+
+        var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
+        var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
+
+        Assert.That(updatedResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.Conflict));
+        await updatedResponse.AssertThatProblemDetailsContain(CategoryNameBiography);
+
+        var getCategoryResponse = await GetByIdAsync(createdCategory!.Id);
+        Assert.That(getCategoryResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var categoryAfterUpdate = await getCategoryResponse.ReadPayloadAsync<ReadCategoryDto>();
+        Assert.That(categoryAfterUpdate!.Name, Is.EqualTo(createdCategory.Name));
+    }
+
+    [Test]
+    public async Task Delete_ShouldReturnNoContent()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var deleteResponse = await DeleteAsync(createdCategory.Id);
+        Assert.That(deleteResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NoContent));
+
+        var getResponse = await GetByIdAsync(createdCategory!.Id);
+        Assert.That(getResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task Delete_ShouldReturnConflict_WhenCategoryHasBooks()
+    {
+        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdAuthor = await _testDataFactory.CreateAuthorAsync();
+        await _testDataFactory.CreateBooksAsync([createdAuthor!.Id], createdCategory!.Id);
+
+        var deleteResponse = await DeleteAsync(createdCategory!.Id);
+
+        Assert.That(deleteResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.Conflict));
+        await deleteResponse.AssertThatProblemDetailsContain(createdCategory!.Id.ToString());
+
+        var getCategoryResponse = await GetByIdAsync(createdCategory!.Id);
+        Assert.That(getCategoryResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var categoryAfterDelete = await getCategoryResponse.ReadPayloadAsync<ReadCategoryDto>();
+        Assert.That(categoryAfterDelete!.Name, Is.EqualTo(createdCategory.Name));
+    }
+
+    [Test]
+    public async Task Delete_ShouldReturnNotFound_WhenNoCategoryWithTheGivenIdExists()
+    {
+        var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
+        var updatedResponse = await DeleteAsync(99);
+
+        Assert.That(updatedResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
+        await updatedResponse.AssertThatProblemDetailsContain("99");
+    }
+
+    [Test]
+    public async Task Create_ShouldReturnAllCreatedCategories()
+    {
+        await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
+
+        var response = await GetAllAsync();
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var categories = await response.ReadPayloadAsync<List<ReadCategoryDto>>();
+        Assert.That(categories, Is.Not.Null );
+        Assert.That(categories!.Select(c => c.Name), Is.EqualTo((IEnumerable<string>)[CategoryNameBiography, CategoryNameMath]));
+    }
+
+    [Test]
+    public async Task GetAll_ShouldReturnEmptyCollection()
+    {
+        var response = await GetAllAsync();
+        Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
+        var categories = await response.ReadPayloadAsync<List<ReadCategoryDto>>();
+        Assert.That(categories, Is.Not.Null);
+        Assert.That(categories!.Count, Is.EqualTo(0));
+    }
+
+    private async Task<HttpResponseMessage> PostAsync<T>(T createDto)
+    {
+        return await _client.PostAsJsonAsync(BaseUrl, createDto);
+    }
+
+    private async Task<HttpResponseMessage> GetByIdAsync(int id)
+    {
+        return await _client.GetAsync($"{BaseUrl}/{id}");
+    }
+
+    private async Task<HttpResponseMessage> GetAllAsync()
+    {
+        return await _client.GetAsync($"{BaseUrl}");
+    }
+
+    private async Task<HttpResponseMessage> PutAsync<T>(T updateDto, int id)
+    {
+        return await _client.PutAsJsonAsync($"{BaseUrl}/{id}", updateDto);
+    }
+
+    private async Task<ReadCategoryDto> CreateAsync(CreateCategoryDto createDto)
+    {
+        var response = await PostAsync(createDto);
+        await response.EnsureSuccessStatusCodeWithDetailsAsync();
+        return (await response.ReadPayloadAsync<ReadCategoryDto>())!;
+    }
+
+    private async Task<HttpResponseMessage> DeleteAsync(int id)
+    {
+        return await _client.DeleteAsync($"{BaseUrl}/{id}");
+    }
+
+    private async Task<HttpResponseMessage> GetByCategoryAsync(int categoryId)
+    {
+        return await _client.GetAsync($"{BaseUrl}/{categoryId}/books");
+    }
+}

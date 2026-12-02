@@ -11,3 +11,9 @@ public enum BookSortBy
     AvailableCopies,
     Title
 }
+
+public enum LoanSortBy
+{
+    LoanDate,
+    DueDate
+}

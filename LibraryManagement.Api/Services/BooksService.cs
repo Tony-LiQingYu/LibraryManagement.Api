@@ -81,12 +81,18 @@ public class BooksService : IBooksService
         var oldTotalCopies = existingBook.TotalCopies;
         var newTotalCopies = updateDto.TotalCopies;
         var totalCopiesAdded = newTotalCopies - oldTotalCopies;
+
         if (totalCopiesAdded > 0)
         {
             existingBook.AvailableCopies += totalCopiesAdded;
         }
         else if (totalCopiesAdded < 0)
         {
+            var activeLoansCount = await _dbContext.Loans.CountAsync(l => l.BookId == id && l.ReturnDate == null);
+            if (newTotalCopies < activeLoansCount)
+            {
+                return BookErrors.NotEnoughAvailableCopies(existingBook.Id);
+            }
             existingBook.AvailableCopies += totalCopiesAdded;
         }
 
@@ -106,6 +112,11 @@ public class BooksService : IBooksService
         if (book == null)
         {
             return BookErrors.NotFound(id);
+        }
+        var hasLoans = await _dbContext.Loans.AnyAsync(l => l.BookId == id);
+        if (hasLoans)
+        {
+            return BookErrors.BookHasLoans(id);
         }
 
         _dbContext.Books.Remove(book);

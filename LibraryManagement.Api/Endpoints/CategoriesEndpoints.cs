@@ -63,7 +63,7 @@ public static class CategoriesEndpoints
     private static async Task<Ok<List<ReadCategoryDto>>> GetAll(LibraryDbContext dbContext, CategoryMapper mapper)
     {
         var categories = await dbContext.Categories.ToListAsync();
-        var readDtos = categories.Select(mapper.ToReadDto).ToList();
+        var readDtos = categories.OrderBy(c => c.Name).Select(mapper.ToReadDto).ToList();
         return TypedResults.Ok(readDtos);
     }
 

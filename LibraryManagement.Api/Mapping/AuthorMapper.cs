@@ -21,6 +21,12 @@ public partial class AuthorMapper
     [MapperIgnoreTarget(nameof(Author.Id))]
     [MapperIgnoreTarget(nameof(Author.Books))]
     public partial void UpdateEntity(UpdateAuthorDto source, Author target);
+
+    public partial PatchAuthorDto ToPatchDto(Author source);
+
+    [MapperIgnoreTarget(nameof(Author.Id))]
+    [MapperIgnoreTarget(nameof(Author.Books))]
+    public partial void UpdateEntity(PatchAuthorDto source, Author target);
 }
 
 [Mapper]
@@ -49,3 +55,4 @@ public partial class BookMapper
     [MapperIgnoreTarget(nameof(Book.Authors))]
     public partial void UpdateEntity(UpdateBookDto source, Book target);
 }
+
