@@ -3,6 +3,7 @@ using LibraryManagement.Api.DTOs.Categories;
 using LibraryManagement.IntegrationTests.Utils;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,19 +12,18 @@ using System.Net.Http.Json;
 
 namespace LibraryManagement.IntegrationTests;
 
-[TestFixture]
-public class CategoriesTests
+public abstract class IntegrationTestBase
 {
-    private WebApplicationFactory<Program> _factory;
-    private HttpClient _client;
-    private TestDataFactory _testDataFactory;
-    private const string BaseUrl = "/api/categories";
-    private const string CategoryNameMath = "Math";
-    private const string CategoryNameBiography = "Biography";
+    protected abstract string DatabaseName { get; }
+    protected virtual string BaseUrl => string.Empty;
+    private WebApplicationFactory<Program> Factory;
+    protected HttpClient Client;
+    protected TestDataFactory _testDataFactory;
+
     [OneTimeSetUp]
     public void OneTimeSetUp()
     {
-        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
             builder.ConfigureServices(services =>
@@ -32,34 +32,84 @@ public class CategoriesTests
                 services.RemoveAll<Api.DataAccess.LibraryDbContext>();
                 services.AddDbContext<Api.DataAccess.LibraryDbContext>(options =>
                 {
-                    options.UseInMemoryDatabase("CategoriesTests");
+                    options.UseInMemoryDatabase(DatabaseName);
                 });
             });
         });
-        _client = _factory.CreateClient();
-        _testDataFactory = new TestDataFactory(_client);
+        Client = Factory.CreateClient();
+        _testDataFactory = new TestDataFactory(Client);
     }
-
     [OneTimeTearDown]
     public void OneTimeTearDown()
     {
-        _client.Dispose();
-        _factory.Dispose();
+        Client.Dispose();
+        Factory.Dispose();
     }
-
     [SetUp]
     public async Task SetUp()
     {
-        using var scope = _factory.Services.CreateScope();
+        using var scope = Factory.Services.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<Api.DataAccess.LibraryDbContext>();
         await dbContext.Database.EnsureDeletedAsync();
         await dbContext.Database.EnsureCreatedAsync();
     }
 
+    protected async Task<HttpResponseMessage> GetWithQuery(string uri, Dictionary<string, string?> queryParams)
+    {
+        var url = QueryHelpers.AddQueryString(uri, queryParams);
+        return await Client.GetAsync(url);
+    }
+
+    protected async Task<HttpResponseMessage> PostAsync<T>(T createDto)
+    {
+        return await Client.PostAsJsonAsync(BaseUrl, createDto);
+    }
+
+    protected async Task<HttpResponseMessage> GetByIdAsync(int id)
+    {
+        return await Client.GetAsync($"{BaseUrl}/{id}");
+    }
+
+    protected async Task<HttpResponseMessage> GetAllAsync()
+    {
+        return await Client.GetAsync($"{BaseUrl}");
+    }
+
+    protected async Task<HttpResponseMessage> PutAsync<T>(T updateDto, int id)
+    {
+        return await Client.PutAsJsonAsync($"{BaseUrl}/{id}", updateDto);
+    }
+
+    protected async Task<TReadDto> CreateAsync<TCreateDto, TReadDto>(TCreateDto createDto)
+    {
+        var response = await PostAsync(createDto);
+        await response.EnsureSuccessStatusCodeWithDetailsAsync();
+        return (await response.ReadPayloadAsync<TReadDto>())!;
+    }
+
+    protected async Task<HttpResponseMessage> DeleteAsync(int id)
+    {
+        return await Client.DeleteAsync($"{BaseUrl}/{id}");
+    }
+
+    protected async Task<HttpResponseMessage> GetByCategoryAsync(int categoryId)
+    {
+        return await Client.GetAsync($"{BaseUrl}/{categoryId}/books");
+    }
+}
+
+[TestFixture]
+public class CategoriesTests: IntegrationTestBase
+{
+    protected override string DatabaseName => nameof(CategoriesTests);
+    protected override string BaseUrl => "/api/categories";
+    private const string CategoryNameMath = "Math";
+    private const string CategoryNameBiography = "Biography";
+
     [Test]
     public async Task GetById_ShouldReturnCategory()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath});
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
         var getResponse = await GetByIdAsync(createdCategory!.Id);
 
@@ -105,7 +155,7 @@ public class CategoriesTests
     [Test]
     public async Task Create_ShouldReturnConflict()
     {
-        await CreateAsync(new CreateCategoryDto
+        await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto
         {
             Name = CategoryNameMath
         });
@@ -133,7 +183,7 @@ public class CategoriesTests
     [Test]
     public async Task Update_ShouldReturnBadRequest_WhenNameIsInvalid()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
         var createDto = new UpdateCategoryDto
         {
             Name = string.Empty
@@ -155,8 +205,8 @@ public class CategoriesTests
     [Test]
     public async Task GetBooksByCategory_ShouldReturnBooks_ForThatCategoryOnly()
     {
-        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
-        var createdCategory2 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
+        var createdCategory1 = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory2 = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameBiography });
        
         await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: "Book1");
         await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: "Book2");
@@ -175,14 +225,14 @@ public class CategoriesTests
     [Test]
     public async Task GetBooksByCategory_ShouldRespectPagination_AndSetResponseHeaders()
     {
-        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory1 = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
         
         for (int i = 0; i <= 4; i++)
         {
             await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: $"Book{i + 1}");
         }
 
-        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
+        var getBooksByCategory1Response = await Client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
 
         Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
 
@@ -196,9 +246,9 @@ public class CategoriesTests
     [Test]
     public async Task GetBooksByCategory_ShouldReturnEmptyCollection_WhenCategoryHasNoBooks()
     {
-        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory1 = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
-        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
+        var getBooksByCategory1Response = await Client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=2&pageSize=3");
 
         Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
 
@@ -213,14 +263,14 @@ public class CategoriesTests
     [Test]
     public async Task GetBooksByCategory_ShouldReturnEmptyCollection_WhenPageNumberExceeedsTotalPage()
     {
-        var createdCategory1 = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory1 = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
         for (int i = 0; i <= 4; i++)
         {
             await _testDataFactory.CreateBooksAsync(createdCategory1!.Id, title: $"Book{i + 1}");
         }
 
-        var getBooksByCategory1Response = await _client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=3&pageSize=3");
+        var getBooksByCategory1Response = await Client.GetAsync($"{BaseUrl}/{createdCategory1!.Id}/books?pageNumber=3&pageSize=3");
 
         Assert.That(getBooksByCategory1Response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
 
@@ -234,7 +284,7 @@ public class CategoriesTests
     [Test]
     public async Task Update_ShouldReturnUpdatedCategories()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
         var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
         var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
@@ -248,7 +298,7 @@ public class CategoriesTests
     [Test]
     public async Task Update_ShouldReturnUpdatedCategories_IfNameRemainsTheSame()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
         var updatedDto = new UpdateCategoryDto { Name = CategoryNameMath };
         var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
@@ -273,8 +323,8 @@ public class CategoriesTests
     [Test]
     public async Task Update_ShouldReturnConflict_WhenNewNameIsTaken()
     {
-        await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameBiography });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
 
         var updatedDto = new UpdateCategoryDto { Name = CategoryNameBiography };
         var updatedResponse = await PutAsync(updatedDto, createdCategory!.Id);
@@ -291,7 +341,7 @@ public class CategoriesTests
     [Test]
     public async Task Delete_ShouldReturnNoContent()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
         var deleteResponse = await DeleteAsync(createdCategory.Id);
         Assert.That(deleteResponse.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NoContent));
 
@@ -302,7 +352,7 @@ public class CategoriesTests
     [Test]
     public async Task Delete_ShouldReturnConflict_WhenCategoryHasBooks()
     {
-        var createdCategory = await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
+        var createdCategory = await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
         var createdAuthor = await _testDataFactory.CreateAuthorAsync();
         await _testDataFactory.CreateBooksAsync([createdAuthor!.Id], createdCategory!.Id);
 
@@ -330,8 +380,8 @@ public class CategoriesTests
     [Test]
     public async Task Create_ShouldReturnAllCreatedCategories()
     {
-        await CreateAsync(new CreateCategoryDto { Name = CategoryNameMath });
-        await CreateAsync(new CreateCategoryDto { Name = CategoryNameBiography });
+        await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameMath });
+        await CreateAsync<CreateCategoryDto, ReadCategoryDto>(new CreateCategoryDto { Name = CategoryNameBiography });
 
         var response = await GetAllAsync();
         Assert.That(response.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.OK));
@@ -348,42 +398,5 @@ public class CategoriesTests
         var categories = await response.ReadPayloadAsync<List<ReadCategoryDto>>();
         Assert.That(categories, Is.Not.Null);
         Assert.That(categories!.Count, Is.EqualTo(0));
-    }
-
-    private async Task<HttpResponseMessage> PostAsync<T>(T createDto)
-    {
-        return await _client.PostAsJsonAsync(BaseUrl, createDto);
-    }
-
-    private async Task<HttpResponseMessage> GetByIdAsync(int id)
-    {
-        return await _client.GetAsync($"{BaseUrl}/{id}");
-    }
-
-    private async Task<HttpResponseMessage> GetAllAsync()
-    {
-        return await _client.GetAsync($"{BaseUrl}");
-    }
-
-    private async Task<HttpResponseMessage> PutAsync<T>(T updateDto, int id)
-    {
-        return await _client.PutAsJsonAsync($"{BaseUrl}/{id}", updateDto);
-    }
-
-    private async Task<ReadCategoryDto> CreateAsync(CreateCategoryDto createDto)
-    {
-        var response = await PostAsync(createDto);
-        await response.EnsureSuccessStatusCodeWithDetailsAsync();
-        return (await response.ReadPayloadAsync<ReadCategoryDto>())!;
-    }
-
-    private async Task<HttpResponseMessage> DeleteAsync(int id)
-    {
-        return await _client.DeleteAsync($"{BaseUrl}/{id}");
-    }
-
-    private async Task<HttpResponseMessage> GetByCategoryAsync(int categoryId)
-    {
-        return await _client.GetAsync($"{BaseUrl}/{categoryId}/books");
     }
 }
