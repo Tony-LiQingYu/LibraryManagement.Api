@@ -1,10 +1,14 @@
 ﻿using LibraryManagement.Api.DTOs.Books;
 using LibraryManagement.Api.DTOs.Categories;
+using LibraryManagement.Api.DTOs.Users;
+using LibraryManagement.Api.Entities;
 using LibraryManagement.IntegrationTests.Utils;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -16,9 +20,11 @@ public abstract class IntegrationTestBase
 {
     protected abstract string DatabaseName { get; }
     protected virtual string BaseUrl => string.Empty;
-    private WebApplicationFactory<Program> Factory;
+    protected WebApplicationFactory<Program> Factory;
     protected HttpClient Client;
     protected TestDataFactory _testDataFactory;
+    private const string LibrarianEmail = "vraj@murraystate.edu";
+    private const string LibrarianPassword = "Zhang76*";
 
     [OneTimeSetUp]
     public void OneTimeSetUp()
@@ -32,9 +38,14 @@ public abstract class IntegrationTestBase
                 services.RemoveAll<Api.DataAccess.LibraryDbContext>();
                 services.AddDbContext<Api.DataAccess.LibraryDbContext>(options =>
                 {
-                    options.UseInMemoryDatabase(DatabaseName);
+                    options.UseInMemoryDatabase(DatabaseName).ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning));
+                });
+                services.Configure<PasswordHasherOptions>(options =>
+                {
+                    options.IterationCount = 1; // Reduce the iteration count for faster hashing during tests
                 });
             });
+            builder.UseSetting("JwtSettings:Key", "integration-tests-signing-key-at-least-32-bytes-long");
         });
         Client = Factory.CreateClient();
         _testDataFactory = new TestDataFactory(Client);
@@ -52,6 +63,10 @@ public abstract class IntegrationTestBase
         var dbContext = scope.ServiceProvider.GetRequiredService<Api.DataAccess.LibraryDbContext>();
         await dbContext.Database.EnsureDeletedAsync();
         await dbContext.Database.EnsureCreatedAsync();
+
+        await CreateLibrarianAsync();
+        var librarianToken = await LoginAsync(LibrarianEmail, LibrarianPassword);
+        Client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", librarianToken);
     }
 
     protected async Task<HttpResponseMessage> GetWithQuery(string uri, Dictionary<string, string?> queryParams)
@@ -95,6 +110,36 @@ public abstract class IntegrationTestBase
     protected async Task<HttpResponseMessage> GetByCategoryAsync(int categoryId)
     {
         return await Client.GetAsync($"{BaseUrl}/{categoryId}/books");
+    }
+
+    private async Task CreateLibrarianAsync()
+    {
+        using var scope = Factory.Services.CreateScope();
+        var userManager = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<Api.Entities.ApplicationUser>>();
+        var roleManager = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.RoleManager<IdentityRole>>();
+
+        await roleManager.CreateAsync(new IdentityRole(Roles.Librarian));
+        await roleManager.CreateAsync(new IdentityRole(Roles.Member));
+
+        var librarian = new ApplicationUser
+        {
+            UserName = LibrarianEmail,
+            Email = LibrarianEmail
+        };
+        await userManager.CreateAsync(librarian, LibrarianPassword);
+        await userManager.AddToRoleAsync(librarian, Roles.Librarian);
+    }
+
+    protected async Task<string> LoginAsync(string email, string password)
+    {
+        var loginDto = new LoginDto
+        {
+            Email = email,
+            Password = password
+        };
+        var response = await Client.PostAsJsonAsync("/api/authentication/login", loginDto);
+        await response.EnsureSuccessStatusCodeWithDetailsAsync();
+        return await response.Content.ReadAsStringAsync();
     }
 }
 

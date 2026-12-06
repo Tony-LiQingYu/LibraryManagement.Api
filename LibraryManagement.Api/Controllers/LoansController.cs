@@ -1,14 +1,14 @@
-﻿using LibraryManagement.Api.DTOs.Books;
-using LibraryManagement.Api.DTOs.Loans;
+﻿using LibraryManagement.Api.DTOs.Loans;
+using LibraryManagement.Api.Entities;
 using LibraryManagement.Api.RequestParameters;
 using LibraryManagement.Api.RequestParameters.Enums;
-using LibraryManagement.Api.Services;
 using LibraryManagement.Api.Services.Contracts;
-using Microsoft.AspNetCore.Http.Headers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace LibraryManagement.Api.Controllers;
 
+[Authorize(Roles = Roles.Librarian)]
 [ApiController]
 [Route("api/[controller]")]
 public class LoansController: WebApiController

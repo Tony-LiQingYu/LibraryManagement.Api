@@ -22,9 +22,9 @@ public static class CategoriesEndpoints
         group.MapGet("/", GetAll);
         group.MapGet("/{id:int}/books", GetBooksByCategory).Produces<Category>(StatusCodes.Status200OK).Produces(StatusCodes.Status404NotFound);
         group.MapGet("/{id:int}", GetById).Produces<Category>(StatusCodes.Status200OK).Produces(StatusCodes.Status404NotFound).WithName("GetCategoryById");
-        group.MapPost("/", Create).AddEndpointFilter<ValidationFilter<CreateCategoryDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status409Conflict);
-        group.MapPut("/{id:int}", Update).AddEndpointFilter<ValidationFilter<UpdateCategoryDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        group.MapDelete("/{id:int}", Delete).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
+        group.MapPost("/", Create).AddEndpointFilter<ValidationFilter<CreateCategoryDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status409Conflict).RequireAuthorization(Roles.Librarian);
+        group.MapPut("/{id:int}", Update).AddEndpointFilter<ValidationFilter<UpdateCategoryDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).RequireAuthorization(Roles.Librarian);
+        group.MapDelete("/{id:int}", Delete).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).RequireAuthorization(Roles.Librarian);
     }
 
     private static async Task<Results<Ok<List<ReadBookDto>>, ProblemHttpResult>> GetBooksByCategory(int id, LibraryDbContext dbContext, BookMapper bookMapper, HttpContext httpContext, 
@@ -37,15 +37,12 @@ public static class CategoriesEndpoints
                 detail: $"A category with Id {id} has not been found.",
                 statusCode: StatusCodes.Status404NotFound
                 );
-        var query = dbContext.Books.Include(b => b.Category).Include(b => b.Authors).Where(b => b.CategoryId == id).AsQueryable();
-        var totalCount = await query.CountAsync();
-        var totalPages = (int)Math.Ceiling((double)totalCount / paginationParameters.PageSize);
-        var books = await query.OrderBy(b => b.Id).Skip(paginationParameters.PageSize * (paginationParameters.PageNumber - 1)).Take(paginationParameters.PageSize).ToListAsync();
-        httpContext.Response.Headers.Append("X-Total-Count", totalCount.ToString());
-        httpContext.Response.Headers.Append("X-Total-Pages", totalPages.ToString());
+        var query = dbContext.Books.Include(b => b.Category).Include(b => b.Authors.OrderBy(a => a.Id)).Where(b => b.CategoryId == id).OrderBy(b => b.Id);
+       
+        var pagedResult = await query.ToPagedResultAsync(paginationParameters, bookMapper.ToReadDto);
+        httpContext.Response.AddPaginationHeaders(pagedResult);
 
-        var readDtos = books.Select(bookMapper.ToReadDto).ToList();
-        return TypedResults.Ok(readDtos);
+        return TypedResults.Ok(pagedResult.Items);
     }
 
     private static async Task<Results<Ok<ReadCategoryDto>, ProblemHttpResult>> GetById(int id, LibraryDbContext dbContext, CategoryMapper mapper)
@@ -62,8 +59,8 @@ public static class CategoriesEndpoints
 
     private static async Task<Ok<List<ReadCategoryDto>>> GetAll(LibraryDbContext dbContext, CategoryMapper mapper)
     {
-        var categories = await dbContext.Categories.ToListAsync();
-        var readDtos = categories.OrderBy(c => c.Name).Select(mapper.ToReadDto).ToList();
+        var categories = await dbContext.Categories.OrderBy(c => c.Name).ToListAsync();
+        var readDtos = categories.Select(mapper.ToReadDto).ToList();
         return TypedResults.Ok(readDtos);
     }
 

@@ -1,4 +1,5 @@
 ﻿using LibraryManagement.Api.Entities;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace LibraryManagement.Api.DataAccess;
@@ -9,6 +10,7 @@ public static class DataSeeder
     {
         using var scope = serviceProvider.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<LibraryDbContext>();
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
 
         if (await dbContext.Authors.AnyAsync())
         {
@@ -38,5 +40,17 @@ public static class DataSeeder
 
         await dbContext.Categories.AddRangeAsync(categories);
         await dbContext.SaveChangesAsync();
+
+        const string adminEmail = "admin@library.com";
+        if (!await userManager.Users.AnyAsync(u => u.UserName == adminEmail))
+        {
+            var librarian = new ApplicationUser
+            {
+                UserName = adminEmail,
+                Email = adminEmail
+            };
+            await userManager.CreateAsync(librarian, "Admin123!");
+            await userManager.AddToRoleAsync(librarian, Roles.Librarian);
+        }
     }
 }

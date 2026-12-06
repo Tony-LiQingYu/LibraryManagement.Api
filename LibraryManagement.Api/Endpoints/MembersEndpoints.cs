@@ -2,11 +2,14 @@ using FluentValidation;
 using LibraryManagement.Api.DataAccess;
 using LibraryManagement.Api.DTOs.Loans;
 using LibraryManagement.Api.DTOs.Members;
+using LibraryManagement.Api.Entities;
+using LibraryManagement.Api.Errors;
 using LibraryManagement.Api.Filters;
 using LibraryManagement.Api.Mapping;
 using LibraryManagement.Api.RequestParameters;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 
 namespace LibraryManagement.Api.Endpoints;
 
@@ -15,13 +18,12 @@ public static class MembersEndpoints
     public static void MapMemberEndPoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/members").WithTags("Members");
-        group.MapGet("/", GetAll).Produces<List<ReadMemberDto>>(StatusCodes.Status200OK);
-        group.MapGet("/{id:int}", GetById).Produces<ReadMemberDto>(StatusCodes.Status200OK).Produces(StatusCodes.Status404NotFound).WithName("GetMemberById");
-        group.MapPost("/", Create).AddEndpointFilter<ValidationFilter<CreateMemberDto>>().ProducesProblem(StatusCodes.Status400BadRequest);
-        group.MapGet("/{id:int}/loans", GetLoans).ProducesProblem(StatusCodes.Status404NotFound);
-        group.MapPut("/{id:int}", Update).AddEndpointFilter<ValidationFilter<UpdateMemberDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status404NotFound);
-        group.MapDelete("/{id:int}", Delete).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict);
-        group.MapPatch("/{id:int}", Restore).ProducesProblem(StatusCodes.Status404NotFound);
+        group.MapGet("/", GetAll).Produces<List<ReadMemberDto>>(StatusCodes.Status200OK).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).RequireAuthorization(Roles.Librarian);
+        group.MapGet("/{id:int}", GetById).WithName("GetMemberById").Produces<ReadMemberDto>(StatusCodes.Status200OK).Produces(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).RequireAuthorization(Roles.Librarian);
+        group.MapGet("/{id:int}/loans", GetLoans).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).RequireAuthorization();
+        group.MapPut("/{id:int}", Update).AddEndpointFilter<ValidationFilter<UpdateMemberDto>>().ProducesProblem(StatusCodes.Status400BadRequest).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).RequireAuthorization(Roles.Librarian);
+        group.MapDelete("/{id:int}", Delete).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).ProducesProblem(StatusCodes.Status409Conflict).RequireAuthorization(Roles.Librarian);
+        group.MapPatch("/{id:int}", Restore).ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status404NotFound).RequireAuthorization(Roles.Librarian);
     }
 
     private static async Task<Ok<List<ReadMemberDto>>> GetAll(LibraryDbContext dbContext, MemberMapper mapper,
@@ -42,48 +44,34 @@ public static class MembersEndpoints
     {
         var member = await dbContext.Members.FindAsync(id);
         if (member == null)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} has not been found.",
-                statusCode: StatusCodes.Status404NotFound
-            );
+            return MemberErrors.MemberNotFound(id);
 
         var readDto = mapper.ToReadDto(member);
         return TypedResults.Ok(readDto);
     }
 
-    private static async Task<Results<Ok<List<ReadLoanDto>>, ProblemHttpResult>> GetLoans(int id, LibraryDbContext dbContext, LoanMapper mapper)
+    private static async Task<Results<Ok<List<ReadLoanDto>>, ProblemHttpResult>> GetLoans(int id, LibraryDbContext dbContext, LoanMapper mapper, ClaimsPrincipal claimsPrincipal)
     {
         var member = await dbContext.Members.FindAsync(id);
         if (member == null)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} has not been found.",
-                statusCode: StatusCodes.Status404NotFound
-            );
+            return MemberErrors.MemberNotFound(id);
 
-        var loans = await dbContext.Loans.Include(l => l.Book).Include(l => l.Member).Where(l => l.MemberId == id).OrderByDescending(l => l.LoanDate).ToListAsync();
+        var currentUserId = claimsPrincipal.FindFirstValue(ClaimTypes.NameIdentifier);
+        var isLibrarian = claimsPrincipal.IsInRole(Roles.Librarian);
+
+        if (!isLibrarian && member.UserId != currentUserId)
+            return MemberErrors.Forbidden();
+
+        var loans = await dbContext.Loans.Include(l => l.Book).Include(l => l.Member).Where(l => l.MemberId == id).OrderByDescending(l => l.LoanDate).ThenByDescending(l => l.Id).ToListAsync();
         var loanDtos = loans.Select(l => mapper.ToReadDto(l)).ToList();
         return TypedResults.Ok(loanDtos);
-    }
-
-    private static async Task<CreatedAtRoute<ReadMemberDto>> Create(CreateMemberDto memberDto, LibraryDbContext dbContext, MemberMapper mapper)
-    {
-        var member = mapper.ToEntity(memberDto);
-        member.IsActive = true;
-        dbContext.Members.Add(member);
-        await dbContext.SaveChangesAsync();
-
-        var readDto = mapper.ToReadDto(member);
-        return TypedResults.CreatedAtRoute(readDto, "GetMemberById", new { id = member.Id });
     }
 
     private static async Task<Results<Ok<ReadMemberDto>, ProblemHttpResult>> Update(int id, UpdateMemberDto memberDto, LibraryDbContext dbContext, MemberMapper mapper)
     {
         var existingMember = await dbContext.Members.FindAsync(id);
         if (existingMember is null)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} cannot be found.",
-         statusCode: StatusCodes.Status404NotFound
-            );
+            return MemberErrors.MemberNotFound(id);
 
         mapper.UpdateEntity(memberDto, existingMember);
         await dbContext.SaveChangesAsync();
@@ -96,16 +84,10 @@ public static class MembersEndpoints
     {
         var hasActiveLoans = await dbContext.Loans.AnyAsync(l => l.MemberId == id && l.ReturnDate == null);
         if (hasActiveLoans)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} cannot be deactivated because they have active loans.",
-         statusCode: StatusCodes.Status409Conflict
-            );
+            return MemberErrors.HasActiveLoans(id);
         var existingMember = await dbContext.Members.FindAsync(id);
         if (existingMember is null)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} has not be found.",
-         statusCode: StatusCodes.Status404NotFound
-            );
+            return MemberErrors.MemberNotFound(id);
         existingMember.IsActive = false;
         await dbContext.SaveChangesAsync();
         return TypedResults.NoContent();
@@ -115,10 +97,7 @@ public static class MembersEndpoints
     {
         var existingMember = await dbContext.Members.FindAsync(id);
         if (existingMember is null)
-            return TypedResults.Problem(
-         detail: $"A member with Id {id} has not be found.",
-         statusCode: StatusCodes.Status404NotFound
-            );
+            return MemberErrors.MemberNotFound(id);
         existingMember.IsActive = true;
         await dbContext.SaveChangesAsync();
         return TypedResults.NoContent();

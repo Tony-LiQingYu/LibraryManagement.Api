@@ -3,6 +3,7 @@ using LibraryManagement.Api.CustomResults;
 using LibraryManagement.Api.DataAccess;
 using LibraryManagement.Api.DTOs.Authors;
 using LibraryManagement.Api.Errors;
+using LibraryManagement.Api.Extensions;
 using LibraryManagement.Api.Mapping;
 using LibraryManagement.Api.RequestParameters;
 using LibraryManagement.Api.Services.Contracts;
@@ -24,7 +25,7 @@ public class AuthorsService : IAuthorsService
 
     public async Task<ErrorOr<ReadAuthorDto>> PatchAsync(int id, JsonPatchDocument<PatchAuthorDto> patchDocument)
     {
-        var author = await _dbContext.Authors.Include(a => a.Books).FirstOrDefaultAsync(a => a.Id == id);
+        var author = await _dbContext.Authors.Include(a => a.Books.OrderBy(b => b.Id)).FirstOrDefaultAsync(a => a.Id == id);
         if (author == null)
         {
             return AuthorErrors.NotFound(id);
@@ -40,20 +41,14 @@ public class AuthorsService : IAuthorsService
 
     public async Task<ErrorOr<PagedResult<ReadAuthorDetailDto>>> GetAllAsync(PaginationParameters pagination)
     {
-        var query = _dbContext.Authors.OrderBy(a => a.Id).AsQueryable();
-        var totalCount = await query.CountAsync();
-        var authors = await query
-            .Skip(pagination.PageSize * (pagination.PageNumber - 1))
-            .Take(pagination.PageSize)
-            .ToListAsync();
+        var query = _dbContext.Authors.OrderBy(a => a.Id);
 
-        var authorDtos = authors.Select(_authorMapper.ToReadDetailDto).ToList();
-        return new PagedResult<ReadAuthorDetailDto>(authorDtos, totalCount, pagination);
+        return await query.ToPagedResultAsync(pagination, a => _authorMapper.ToReadDetailDto(a));
     }
 
     public async Task<ErrorOr<ReadAuthorDto>> GetByIdAsync(int id)
     {
- var author = await _dbContext.Authors.Include(a => a.Books).FirstOrDefaultAsync(a => a.Id == id);
+ var author = await _dbContext.Authors.Include(a => a.Books.OrderBy(b => b.Id)).FirstOrDefaultAsync(a => a.Id == id);
         if (author == null)
         {
      return AuthorErrors.NotFound(id);
@@ -74,7 +69,7 @@ public class AuthorsService : IAuthorsService
 
     public async Task<ErrorOr<ReadAuthorDto>> UpdateAsync(int id, UpdateAuthorDto updateDto)
     {
- var existingAuthor = await _dbContext.Authors.Include(a => a.Books).FirstOrDefaultAsync(a => a.Id == id);
+ var existingAuthor = await _dbContext.Authors.Include(a => a.Books.OrderBy(b => b.Id)).FirstOrDefaultAsync(a => a.Id == id);
 
         if (existingAuthor == null)
  {

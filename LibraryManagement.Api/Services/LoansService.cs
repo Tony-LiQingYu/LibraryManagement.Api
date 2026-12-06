@@ -5,6 +5,7 @@ using LibraryManagement.Api.DTOs.Books;
 using LibraryManagement.Api.DTOs.Loans;
 using LibraryManagement.Api.Entities;
 using LibraryManagement.Api.Errors;
+using LibraryManagement.Api.Extensions;
 using LibraryManagement.Api.Mapping;
 using LibraryManagement.Api.RequestParameters;
 using LibraryManagement.Api.RequestParameters.Enums;
@@ -27,43 +28,10 @@ public class LoansService: ILoansService
        LoanFilteringParameters filteringParameters,
        SortingParameters<LoanSortBy> sortingParameters)
     {
-        var query = _dbContext.Loans.Include(l => l.Member).Include(l => l.Book).AsQueryable();
-        if (filteringParameters.BookId is not null)
-        {
-            query = query.Where(l => l.BookId == filteringParameters.BookId);
-        }
-
-        if (filteringParameters.MemberId is not null)
-        {
-            query = query.Where(l => l.MemberId == filteringParameters.MemberId);
-        }
-
-        if (filteringParameters.LoanStatus is not null)
-        {
-            query = filteringParameters.LoanStatus switch
-            {
-                loanStatus.Active => query.Where(l => l.ReturnDate == null && l.DueDate >= DateOnly.FromDateTime(DateTime.Today)),
-                loanStatus.Overdue => query.Where(l => l.ReturnDate == null && l.DueDate < DateOnly.FromDateTime(DateTime.Today)),
-                loanStatus.Returned => query.Where(l => l.ReturnDate != null)
-            };
-        }
-
-        query = sortingParameters.SortBy switch
-        {
-            LoanSortBy.DueDate => sortingParameters.SortDirection == SortDirection.Ascending
-                ? query.OrderBy(l => l.DueDate)
-                : query.OrderByDescending(l => l.DueDate),
-            LoanSortBy.LoanDate => sortingParameters.SortDirection == SortDirection.Ascending
-                ? query.OrderBy(l => l.LoanDate)
-                : query.OrderByDescending(l => l.LoanDate),
-            _ => query.OrderBy(b => b.Id)
-        };
-        var totalCount = await query.CountAsync();
-
-        var loans = await query.Skip(pagination.PageSize * (pagination.PageNumber - 1)).Take(pagination.PageSize).ToListAsync();
-        var readDtos = loans.Select(_loanMapper.ToReadDto).ToList();
-
-        return new PagedResult<ReadLoanDto>(readDtos, totalCount, pagination);
+        return await _dbContext.Loans.Include(l => l.Member).Include(l => l.Book)
+            .ApplyFiltering(filteringParameters)
+            .ApplySorting(sortingParameters)
+            .ToPagedResultAsync(pagination, _loanMapper.ToReadDto);
     }
     public async Task<ErrorOr<ReadLoanDto>> GetByIdAsync(int id)
     {
